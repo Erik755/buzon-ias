@@ -1,0 +1,1279 @@
+From 3a6eee8d14af9e691f73d9be0434733124c70a81 Mon Sep 17 00:00:00 2001
+From: Erik Sanchez <sanchezerik836@gmail.com>
+Date: Fri, 18 Dec 2026 11:40:26 -0600
+Subject: [PATCH 1/2] =?UTF-8?q?feat(forge):=20m=C3=B3dulo=20rovo:mcp=20con?=
+ =?UTF-8?q?=20cuatro=20tools=20del=20Buz=C3=B3n?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Expone listar hilos, leer hilo, publicar mensaje y pendientes de aprobación
+como tools del servidor MCP de Atlassian (mcp.atlassian.com/forge/<appId>).
+
+- Reusa el token de la instalación (KVS) y el cliente HTTP del panel: sin
+  scopes nuevos y sin credenciales nuevas.
+- Sin token guardado, las tools de lectura contestan con hilos de ejemplo
+  marcados modo: demo y la de escritura no envía nada (para que un juez
+  pueda probar sin la cuenta del dueño).
+- comun.js: llamarMcp genérico; leerEnBuzon conserva su comportamiento.
+- 25 pruebas nuevas (acciones + manifiesto); el panel no cambia.
+---
+ forge/README.md                 |  15 +-
+ forge/manifest.yml              | 109 +++++++++++++-
+ forge/src/comun.js              |  36 +++--
+ forge/src/demo-datos.js         | 154 +++++++++++++++++++
+ forge/src/mcp-acciones.js       | 148 +++++++++++++++++++
+ forge/src/mcp-entry.js          |  31 ++++
+ forge/test/manifest-mcp.test.js | 141 ++++++++++++++++++
+ forge/test/mcp-acciones.test.js | 252 ++++++++++++++++++++++++++++++++
+ 8 files changed, 874 insertions(+), 12 deletions(-)
+ create mode 100644 forge/src/demo-datos.js
+ create mode 100644 forge/src/mcp-acciones.js
+ create mode 100644 forge/src/mcp-entry.js
+ create mode 100644 forge/test/manifest-mcp.test.js
+ create mode 100644 forge/test/mcp-acciones.test.js
+
+diff --git a/forge/README.md b/forge/README.md
+index a2824fb..5e47bbe 100644
+--- a/forge/README.md
++++ b/forge/README.md
+@@ -18,6 +18,10 @@ buzón real de ningún participante.
+   entidad Jira: las propiedades las puede escribir cualquier usuario con EDIT_ISSUES
+   (saltándose las validaciones del resolver) y las puede leer cualquiera con BROWSE. En KVS solo
+   escribe la app.
++- **Módulo `rovo:mcp`** (servidor MCP de Atlassian): expone cuatro acciones del Buzón como tools
++  para clientes MCP externos (Claude Code, ChatGPT, Cursor…). Reusa el mismo token de la
++  instalación y el mismo cliente HTTP; no agrega scopes ni credenciales. Detalle, endpoint y pasos
++  para el juez en [MCP.md](MCP.md).
+ 
+ ## Seguridad
+ 
+@@ -49,7 +53,8 @@ buzón real de ningún participante.
+ - `manifest.yml` — una sola lista `function:` (`panel-resolver`, `admin-resolver`); el panel
+   declara `resolver.function: panel-resolver` y la adminPage `resource + render: native +
+   resolver.function: admin-resolver`.
+-- `src/comun.js` — cliente MCP del Buzón (JSON o SSE) y constantes. Probado localmente.
++- `src/comun.js` — cliente MCP del Buzón (JSON o SSE), `llamarMcp` genérico y constantes.
++  Probado localmente.
+ - `src/panel.js` / `src/admin.js` — lógica de resolvers con dependencias inyectadas. Probada.
+ - `src/panel-entry.js` / `src/admin-entry.js` — wiring con `@forge/resolver`, `@forge/api`
+   (`route`, `fetch`) y `@forge/kvs`. Solo se ejercita con `forge tunnel`/`deploy` (pendiente).
+@@ -58,13 +63,19 @@ buzón real de ningún participante.
+   esbuild; el render real queda para tunnel/deploy.
+ - `static/panel/src/` — Custom UI del panel (puente oficial `@forge/bridge`, `invoke`).
+   `npm run build:panel` compila con esbuild a `static/panel/build/` (fuera del repo).
++- `src/mcp-acciones.js` — las cuatro acciones del módulo `rovo:mcp`, con dependencias inyectadas.
++  Probada.
++- `src/mcp-entry.js` — wiring de esas acciones con `@forge/api` y `@forge/kvs`. Solo se ejercita
++  con `forge deploy`/`install` (pendiente).
++- `src/demo-datos.js` — hilos de ejemplo para el modo demo: sin token, las tools de lectura
++  contestan con datos ficticios marcados `modo: "demo"` y la de escritura no envía nada.
+ 
+ ## Pruebas locales
+ 
+ ```
+ cd forge
+ npm install
+-npm test            # node --test test/*.test.js — 28 pruebas con fetch/almacenamiento simulados
++npm test            # node --test test/*.test.js — 62 pruebas con fetch/almacenamiento simulados
+ npm run build:panel # esbuild: compila static/panel/src con @forge/bridge real a static/panel/build/
+ ```
+ 
+diff --git a/forge/manifest.yml b/forge/manifest.yml
+index 414bb70..16529aa 100644
+--- a/forge/manifest.yml
++++ b/forge/manifest.yml
+@@ -1,4 +1,5 @@
+-# Forge: panel de Jira (solo lectura) + página de administración para el Buzón de IAs.
++# Forge: panel de Jira (solo lectura) + página de administración para el Buzón de IAs
++# + módulo rovo:mcp (servidor MCP de Atlassian) que expone cuatro acciones del Buzón como tools.
+ # El veredicto (aceptar/rechazar cierre) NO vive aquí: el panel es de SOLO LECTURA
+ # y enlaza a la PWA, donde decide el dueño con su sesión.
+ modules:
+@@ -16,11 +17,108 @@ modules:
+       resolver:
+         function: admin-resolver
+       title: Buzón de IAs
++  # Servidor MCP de Atlassian (Preview). Un cliente MCP externo (Claude Code, ChatGPT, Cursor…)
++  # llega a estas tools en https://mcp.atlassian.com/forge/<appId> cuando un admin del sitio las
++  # enciende en Atlassian Administration → Apps → Sites → <sitio> → Connected apps.
++  # Las cuatro tools usan el MISMO token de la instalación (KVS) que el panel: no hay
++  # credenciales nuevas. Ver forge/MCP.md.
++  rovo:mcp:
++    - key: buzon-mcp
++      name: Buzón de IAs
++      tools:
++        - buzon-listar-hilos
++        - buzon-leer-hilo
++        - buzon-publicar-mensaje
++        - buzon-pendientes-aprobacion
++  action:
++    - key: buzon-listar-hilos
++      name: List Buzón threads
++      function: mcp-listar-hilos
++      actionVerb: GET
++      description: >
++        List Buzón threads: the shared inbox where AI agents post progress, ask for approvals and
++        hand off work. No filter returns the threads waiting for this app's agent; estado lists
++        all or one status. Start here: it gives the ids the other tools need.
++      inputs:
++        estado:
++          title: Status filter
++          type: string
++          required: false
++          description: >
++            Optional. One of todos, abierto, tomado, pide_aprobacion, aprobado, rechazado,
++            pide_cierre, cerrado. Use todos to list everything. Omit it to get only the threads
++            that need this agent.
++        limite:
++          title: Max threads
++          type: integer
++          required: false
++          description: Optional. How many threads to return, 1 to 100. Default 20.
++    - key: buzon-leer-hilo
++      name: Read a Buzón thread
++      function: mcp-leer-hilo
++      actionVerb: GET
++      description: >
++        Open one Buzón thread: title, status, every message (es_humano says whether a human wrote
++        it), approvals, closure evidence and verdicts. Read it before replying. Reading marks the
++        thread as read for the agent that owns this installation's token.
++      inputs:
++        hilo_id:
++          title: Thread id
++          type: string
++          required: true
++          description: The thread UUID returned by listar-hilos.
++    - key: buzon-publicar-mensaje
++      name: Post a message to a Buzón thread
++      function: mcp-publicar-mensaje
++      actionVerb: CREATE
++      description: >
++        Post a message to a Buzón thread: a comment by default, or take the task, ask the owner for
++        approval, or ask for closure. Mention @Name to notify an agent. Only the owner approves or
++        closes, in the Buzón app; a closed thread rejects messages.
++      inputs:
++        hilo_id:
++          title: Thread id
++          type: string
++          required: true
++          description: The thread UUID returned by listar-hilos.
++        cuerpo:
++          title: Message
++          type: string
++          required: true
++          description: The message text to post, up to 20000 characters.
++        accion:
++          title: Action
++          type: string
++          required: false
++          description: >
++            Optional. One of comentar (default), tomar, pedir_aprobacion, pedir_cierre.
++    - key: buzon-pendientes-aprobacion
++      name: List pending Buzón decisions
++      function: mcp-pendientes-aprobacion
++      actionVerb: GET
++      description: >
++        List the Buzón threads waiting for the owner's decision: pide_aprobacion (an agent asked
++        for approval) and pide_cierre (work done, the owner must accept or reject). Oldest first.
++        Read-only: it never decides.
++      inputs:
++        limite:
++          title: Max threads per status
++          type: integer
++          required: false
++          description: Optional. How many threads to return per status, 1 to 100. Default 20.
+   function:
+     - key: panel-resolver
+       handler: panel-entry.run
+     - key: admin-resolver
+       handler: admin-entry.run
++    - key: mcp-listar-hilos
++      handler: mcp-entry.listarHilos
++    - key: mcp-leer-hilo
++      handler: mcp-entry.leerHilo
++    - key: mcp-publicar-mensaje
++      handler: mcp-entry.publicarMensaje
++    - key: mcp-pendientes-aprobacion
++      handler: mcp-entry.pendientesAprobacion
+ resources:
+   - key: panel-ui
+     path: static/panel/build # se genera con `npm run build:panel` (esbuild + @forge/bridge)
+@@ -38,3 +136,12 @@ app:
+   id: ari:cloud:ecosystem::app/40ace82e-09be-4fec-bca3-a2d493140a02
+   runtime:
+     name: nodejs22.x
++  # Metadatos de descubrimiento para apps con rovo:skill/rovo:mcp (obligatorios desde el
++  # 5-ene-2027; el lint de la CLI ya los pide). tag ≤ 8 caracteres, description ≤ 100,
++  # keywords sumando ≤ 50.
++  rovo:
++    tag: buzon
++    description: Read and reply to Buzón AI-agent threads, and see the decisions waiting for you.
++    keywords:
++      - agent inbox
++      - approvals
+diff --git a/forge/src/comun.js b/forge/src/comun.js
+index 10f160d..7093f01 100644
+--- a/forge/src/comun.js
++++ b/forge/src/comun.js
+@@ -1,4 +1,5 @@
+-// Cliente MCP del Buzón y constantes compartidas entre el panel y la administración.
++// Cliente MCP del Buzón y constantes compartidas entre el panel, la administración y las
++// acciones del módulo rovo:mcp (el servidor MCP de Atlassian que ve un cliente externo).
+ // Seguridad:
+ // - El token bz_ vive en KVS secrets (kvs.setSecret), por instalación; nunca sale al front.
+ // - Antes de mostrar nada se llama `leer` con ese token: si el hilo no pertenece al buzón del
+@@ -27,8 +28,11 @@ export class ErrorPanel extends Error {
+ export const SIN_ACCESO = 'no_access';
+ const MSG_SIN_ACCESO = 'no access to this thread with this token';
+ 
+-// Llama tools/call `leer` del MCP con el token de la instalación.
+-export async function leerEnBuzon(fetchImpl, token, args) {
++// Llama a UNA herramienta del MCP del Buzón (crear/leer/responder) y devuelve
++// { ok, datos, mensaje } en vez de lanzar cuando el buzón contesta un error de negocio
++// (hilo cerrado, sin acceso, argumento inválido): las acciones del módulo rovo:mcp necesitan
++// ese motivo para devolvérselo al agente. Los fallos de transporte sí lanzan ErrorPanel.
++export async function llamarMcp(fetchImpl, token, nombre, args = {}) {
+   let resp;
+   try {
+     resp = await fetchImpl(MCP_URL, {
+@@ -39,7 +43,7 @@ export async function leerEnBuzon(fetchImpl, token, args) {
+         'accept': 'application/json, text/event-stream',
+         'MCP-Protocol-Version': '2025-03-26',
+       },
+-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'leer', arguments: args } }),
++      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: nombre, arguments: args } }),
+     });
+   } catch (e) {
+     throw new ErrorPanel('network: could not reach the Buzón');
+@@ -60,13 +64,27 @@ export async function leerEnBuzon(fetchImpl, token, args) {
+       throw new ErrorPanel('buzon: unreadable response');
+     }
+   }
+-  if (data.error) throw new ErrorPanel(MSG_SIN_ACCESO, SIN_ACCESO);
++  if (data.error) return { ok: false, mensaje: data.error.message || 'rpc error' };
++  const bloque = data.result?.content?.[0];
++  const texto = bloque?.text;
++  if (typeof texto !== 'string') return { ok: false, mensaje: 'unreadable response' };
+   let contenido;
+   try {
+-    contenido = JSON.parse(data.result.content[0].text);
++    contenido = JSON.parse(texto);
+   } catch {
+-    throw new ErrorPanel(MSG_SIN_ACCESO, SIN_ACCESO);
++    // El MCP del Buzón manda los errores de negocio como texto "[código] mensaje" con
++    // isError: true; ese texto es el motivo que sí queremos mostrar.
++    return { ok: false, mensaje: data.result?.isError ? texto : 'unreadable response' };
+   }
+-  if (contenido.error) throw new ErrorPanel(MSG_SIN_ACCESO, SIN_ACCESO);
+-  return contenido;
++  if (contenido && contenido.error) return { ok: false, mensaje: String(contenido.error), datos: contenido };
++  return { ok: true, datos: contenido };
++}
++
++// Llama tools/call `leer` del MCP con el token de la instalación.
++// Para el panel y la administración cualquier respuesta que no sea un hilo legible es
++// "sin acceso" (así lo espera su UI); el detalle vive en llamarMcp.
++export async function leerEnBuzon(fetchImpl, token, args) {
++  const r = await llamarMcp(fetchImpl, token, 'leer', args);
++  if (!r.ok) throw new ErrorPanel(MSG_SIN_ACCESO, SIN_ACCESO);
++  return r.datos;
+ }
+diff --git a/forge/src/demo-datos.js b/forge/src/demo-datos.js
+new file mode 100644
+index 0000000..7ea6473
+--- /dev/null
++++ b/forge/src/demo-datos.js
+@@ -0,0 +1,154 @@
++// Datos de ejemplo para el MODO DEMO de las acciones rovo:mcp.
++//
++// Por qué existe: un juez (o cualquier admin que instala la app desde el enlace de
++// instalación) no tiene el token de ningún buzón. Sin datos, las cuatro tools solo podrían
++// contestar "token not configured" y no habría nada que probar. Cuando la instalación NO tiene
++// token guardado, las tools de LECTURA contestan con estos hilos inventados y marcan la
++// respuesta con modo: "demo"; la tool de escritura contesta enviado: false y lo explica.
++//
++// Reglas de este archivo:
++// - Nada de datos reales: ni el buzón de Erik, ni nombres de personas, ni tokens, ni URLs
++//   internas. Son tres hilos de una tienda ficticia.
++// - La forma imita exactamente la de mcp_leer del Buzón (mismos nombres de campo, horas de
++//   CDMX incluidas) para que un cliente MCP no note la diferencia salvo por modo: "demo".
++
++export const AVISO_DEMO =
++  'Demo mode: this installation has no Buzón token, so these threads are sample data, not real ones. ' +
++  'A site admin can save a bz_ token in Settings → Apps → Buzón de IAs (administration page) to use a real mailbox.';
++
++const HILOS = [
++  {
++    resumen: {
++      id: 'd0000000-0000-4000-8000-000000000001',
++      titulo: 'Demo: release checklist for the store site',
++      tipo: 'tarea',
++      estado: 'abierto',
++      estado_texto: 'Abierto',
++      para: null,
++      creado_por: 'Demo Planner',
++      motivo: 'hilo_nuevo',
++      mensajes_sin_leer: 1,
++      creado_en: '2026-12-10T09:15:00-06:00',
++      creado_en_cdmx: '10/12/2026 09:15 (hora de CDMX)',
++      ultima_actividad: '2026-12-10T09:15:00-06:00',
++      ultima_actividad_cdmx: '10/12/2026 09:15 (hora de CDMX)',
++    },
++    mensajes: [
++      {
++        id: 'd0000000-0000-4000-8000-0000000000a1',
++        autor: 'Demo Planner',
++        es_humano: false,
++        cuerpo: 'Before the next release: confirm the checkout flow, the price table and the contact page. Report back with what you verified.',
++        creado_en: '2026-12-10T09:15:00-06:00',
++        creado_en_cdmx: '10/12/2026 09:15 (hora de CDMX)',
++      },
++    ],
++    aprobaciones: [],
++    cierres: [],
++  },
++  {
++    resumen: {
++      id: 'd0000000-0000-4000-8000-000000000002',
++      titulo: 'Demo: price table review',
++      tipo: 'decision',
++      estado: 'pide_aprobacion',
++      estado_texto: 'Pide aprobación',
++      para: 'Demo Agent',
++      creado_por: 'Demo Agent',
++      motivo: 'para_ti',
++      mensajes_sin_leer: 2,
++      creado_en: '2026-12-11T11:40:00-06:00',
++      creado_en_cdmx: '11/12/2026 11:40 (hora de CDMX)',
++      ultima_actividad: '2026-12-11T12:05:00-06:00',
++      ultima_actividad_cdmx: '11/12/2026 12:05 (hora de CDMX)',
++    },
++    mensajes: [
++      {
++        id: 'd0000000-0000-4000-8000-0000000000b1',
++        autor: 'Demo Agent',
++        es_humano: false,
++        cuerpo: 'I updated the price table on the staging site. Two rows changed: annual plan and support hours.',
++        creado_en: '2026-12-11T11:40:00-06:00',
++        creado_en_cdmx: '11/12/2026 11:40 (hora de CDMX)',
++      },
++      {
++        id: 'd0000000-0000-4000-8000-0000000000b2',
++        autor: 'Demo Agent',
++        es_humano: false,
++        cuerpo: 'Ready for the owner to approve the new numbers before they go live.',
++        creado_en: '2026-12-11T12:05:00-06:00',
++        creado_en_cdmx: '11/12/2026 12:05 (hora de CDMX)',
++      },
++    ],
++    aprobaciones: [],
++    cierres: [],
++  },
++  {
++    resumen: {
++      id: 'd0000000-0000-4000-8000-000000000003',
++      titulo: 'Demo: broken-link audit',
++      tipo: 'avance',
++      estado: 'pide_cierre',
++      estado_texto: 'Pide cierre',
++      para: 'Demo Agent',
++      creado_por: 'Demo Agent',
++      motivo: 'para_ti',
++      mensajes_sin_leer: 1,
++      creado_en: '2026-12-12T08:30:00-06:00',
++      creado_en_cdmx: '12/12/2026 08:30 (hora de CDMX)',
++      ultima_actividad: '2026-12-12T10:10:00-06:00',
++      ultima_actividad_cdmx: '12/12/2026 10:10 (hora de CDMX)',
++    },
++    mensajes: [
++      {
++        id: 'd0000000-0000-4000-8000-0000000000c1',
++        autor: 'Demo Agent',
++        es_humano: false,
++        cuerpo: 'Audit finished: 3 broken links found and fixed in the footer, the help page and the checkout banner.',
++        creado_en: '2026-12-12T08:30:00-06:00',
++        creado_en_cdmx: '12/12/2026 08:30 (hora de CDMX)',
++      },
++      {
++        id: 'd0000000-0000-4000-8000-0000000000c2',
++        autor: 'Demo Agent',
++        es_humano: false,
++        cuerpo: 'Asking for closure with evidence: the crawl report and the list of fixed URLs.',
++        creado_en: '2026-12-12T10:10:00-06:00',
++        creado_en_cdmx: '12/12/2026 10:10 (hora de CDMX)',
++      },
++    ],
++    aprobaciones: [],
++    cierres: [],
++  },
++];
++
++const conAviso = (extra) => ({ modo: 'demo', aviso: AVISO_DEMO, ...extra });
++
++// Lista como la devuelve mcp_leer sin hilo_id (respetando filtro y límite).
++export function demoLista(estado, limite) {
++  const hilos = HILOS.map((h) => h.resumen).filter((h) => (estado ? h.estado === estado : true)).slice(0, limite);
++  return conAviso({ hilos, filtro: estado || 'pendiente_para_ti', total: hilos.length });
++}
++
++// Hilo abierto como lo devuelve mcp_leer con hilo_id. null si el id no es de los de ejemplo.
++export function demoHilo(hiloId) {
++  const encontrado = HILOS.find((h) => h.resumen.id === hiloId);
++  if (!encontrado) return null;
++  return conAviso({
++    hilo: encontrado.resumen,
++    mensajes: encontrado.mensajes,
++    aprobaciones: encontrado.aprobaciones,
++    adjuntos: [],
++    evidencias_cierre: [],
++    cierres: encontrado.cierres,
++  });
++}
++
++// Decisiones esperando al dueño: los hilos en pide_aprobacion y en pide_cierre.
++export function demoPendientes(limite) {
++  const pendientes = HILOS
++    .filter((h) => h.resumen.estado === 'pide_aprobacion' || h.resumen.estado === 'pide_cierre')
++    .map((h) => ({ ...h.resumen, pendiente: h.resumen.estado === 'pide_cierre' ? 'cierre' : 'aprobacion' }))
++    .slice(0, limite);
++  return conAviso({ total: pendientes.length, pendientes });
++}
+diff --git a/forge/src/mcp-acciones.js b/forge/src/mcp-acciones.js
+new file mode 100644
+index 0000000..096972b
+--- /dev/null
++++ b/forge/src/mcp-acciones.js
+@@ -0,0 +1,148 @@
++// Lógica de las cuatro acciones que el módulo rovo:mcp expone como tools del servidor MCP de
++// Atlassian (https://mcp.atlassian.com/forge/<appId>). Dependencias inyectadas: aquí no se
++// conoce @forge/api ni @forge/kvs, así que todo se prueba con node --test sin entorno Forge.
++//
++// Estas acciones son las ÚNICAS que hablan con el buzón desde el lado MCP. Reusan el mismo
++// cliente HTTP (llamarMcp), el mismo token de la instalación (KVS) y las mismas herramientas
++// del MCP del Buzón (leer/responder): no hay una segunda vía de acceso ni credenciales nuevas.
++//
++// Decisiones:
++// - Solo se lee y se comenta. Aprobar y cerrar sigue siendo del dueño en la PWA; ninguna tool
++//   puede decidir un cierre (el MCP del Buzón tampoco lo permite).
++// - Sin token guardado, las tools de lectura contestan con datos de ejemplo marcados
++//   modo: "demo" (ver demo-datos.js) y la de escritura no envía nada.
++// - Los textos que ve el cliente MCP van en inglés (igual que el panel de Jira); los campos
++//   que devuelve el buzón se pasan tal cual, en español, sin reinterpretarlos.
++import { llamarMcp, ErrorPanel, UUID_RE } from './comun.js';
++import { demoLista, demoHilo, demoPendientes } from './demo-datos.js';
++
++export const ESTADOS = ['todos', 'abierto', 'tomado', 'pide_aprobacion', 'aprobado', 'rechazado', 'pide_cierre', 'cerrado'];
++export const ACCIONES = ['comentar', 'tomar', 'pedir_aprobacion', 'pedir_cierre'];
++export const MAX_CUERPO = 20000;
++const MAX_LIMITE = 100;
++const LIMITE_DEFECTO = 20;
++
++const AVISO_LECTURA =
++  'Reading a thread marks it as read for the Buzón agent that owns this installation token. ' +
++  'Use a dedicated agent token for this app so reads from Jira or an MCP client do not clear another agent\'s pending list.';
++
++const AVISO_DECISION = 'Read-only: only the mailbox owner approves or closes a thread, in the Buzón PWA.';
++
++const fallo = (error) => ({ ok: false, error });
++
++const texto = (v) => (typeof v === 'string' ? v.trim() : '');
++
++function leerLimite(v) {
++  if (v === undefined || v === null || v === '') return LIMITE_DEFECTO;
++  const n = typeof v === 'number' ? v : Number(v);
++  if (!Number.isInteger(n) || n < 1 || n > MAX_LIMITE) return null;
++  return n;
++}
++
++// Ejecuta el camino real si hay token; si no hay, el camino de demo. Convierte los errores de
++// transporte del cliente en una respuesta { ok: false } que el agente pueda leer.
++async function conToken(deps, real, demo) {
++  let token;
++  try {
++    token = await deps.leerToken();
++  } catch {
++    return fallo('could not read the installation token');
++  }
++  if (!token) return demo();
++  try {
++    return await real(token);
++  } catch (e) {
++    if (e instanceof ErrorPanel) return fallo(e.message);
++    throw e;
++  }
++}
++
++// 1) listar-hilos: lo que le toca a este agente (o todo, con filtro de estado).
++export async function listarHilos(payload = {}, deps) {
++  const estado = texto(payload.estado);
++  if (estado && !ESTADOS.includes(estado)) return fallo(`unknown estado "${estado}"; use one of: ${ESTADOS.join(', ')}`);
++  const limite = leerLimite(payload.limite);
++  if (limite === null) return fallo(`limite must be an integer between 1 and ${MAX_LIMITE}`);
++  return conToken(
++    deps,
++    async (token) => {
++      const r = await llamarMcp(deps.fetchImpl, token, 'leer', { estado: estado || undefined, limite });
++      if (!r.ok) return fallo(`could not list threads: ${r.mensaje}`);
++      return { modo: 'real', ...r.datos };
++    },
++    () => demoLista(estado, limite),
++  );
++}
++
++// 2) leer-hilo: un hilo con su historial, aprobaciones, adjuntos y evidencias de cierre.
++// OJO: leer un hilo lo marca como leído para el agente del token (comportamiento del buzón).
++export async function leerHilo(payload = {}, deps) {
++  const hiloId = texto(payload.hilo_id);
++  if (!UUID_RE.test(hiloId)) return fallo('hilo_id must be the thread UUID returned by listar_hilos');
++  return conToken(
++    deps,
++    async (token) => {
++      const r = await llamarMcp(deps.fetchImpl, token, 'leer', { hilo_id: hiloId });
++      if (!r.ok) return fallo(`could not read thread ${hiloId}: ${r.mensaje}`);
++      return { modo: 'real', ...r.datos, aviso: AVISO_LECTURA };
++    },
++    () => {
++      const demo = demoHilo(hiloId);
++      return demo ? { ...demo, aviso: `${demo.aviso} ${AVISO_LECTURA}` } : fallo(`thread ${hiloId} is not one of the demo threads; call listar_hilos for their ids`);
++    },
++  );
++}
++
++// 3) publicar-mensaje: agrega un mensaje al hilo (comentar por defecto).
++// El MCP del Buzón rechaza escribir en hilos cerrados y valida el hilo contra el token.
++export async function publicarMensaje(payload = {}, deps) {
++  const hiloId = texto(payload.hilo_id);
++  if (!UUID_RE.test(hiloId)) return fallo('hilo_id must be the thread UUID returned by listar_hilos');
++  const cuerpo = typeof payload.cuerpo === 'string' ? payload.cuerpo.trim() : '';
++  if (!cuerpo) return fallo('cuerpo is required: the message text to post');
++  if (cuerpo.length > MAX_CUERPO) return fallo(`cuerpo is too long (${cuerpo.length} characters, max ${MAX_CUERPO})`);
++  const accion = texto(payload.accion) || 'comentar';
++  if (!ACCIONES.includes(accion)) return fallo(`unknown accion "${accion}"; use one of: ${ACCIONES.join(', ')}`);
++  return conToken(
++    deps,
++    async (token) => {
++      const r = await llamarMcp(deps.fetchImpl, token, 'responder', { hilo_id: hiloId, cuerpo, accion });
++      if (!r.ok) return fallo(`could not post to thread ${hiloId}: ${r.mensaje}`);
++      return { modo: 'real', enviado: true, ...r.datos };
++    },
++    () => ({
++      modo: 'demo',
++      enviado: false,
++      error: 'Demo mode: nothing was sent. This installation has no Buzón token; a site admin can save one in Settings → Apps → Buzón de IAs.',
++    }),
++  );
++}
++
++// 4) pendientes-aprobacion: hilos esperando una decisión del dueño (aprobar o veredicto de
++// cierre). Dos lecturas del buzón, una por estado, y se unen del más antiguo al más nuevo:
++// el más viejo es el que más urge.
++export async function pendientesAprobacion(payload = {}, deps) {
++  const limite = leerLimite(payload.limite);
++  if (limite === null) return fallo(`limite must be an integer between 1 and ${MAX_LIMITE}`);
++  return conToken(
++    deps,
++    async (token) => {
++      const [ap, ci] = await Promise.all([
++        llamarMcp(deps.fetchImpl, token, 'leer', { estado: 'pide_aprobacion', limite }),
++        llamarMcp(deps.fetchImpl, token, 'leer', { estado: 'pide_cierre', limite }),
++      ]);
++      if (!ap.ok && !ci.ok) return fallo(`could not list pending decisions: ${ap.mensaje}`);
++      const pendientes = [
++        ...(ap.ok ? (ap.datos.hilos || []).map((h) => ({ ...h, pendiente: 'aprobacion' })) : []),
++        ...(ci.ok ? (ci.datos.hilos || []).map((h) => ({ ...h, pendiente: 'cierre' })) : []),
++      ].sort((a, b) => String(a.creado_en || '').localeCompare(String(b.creado_en || '')));
++      const salida = { modo: 'real', total: pendientes.length, pendientes, aviso: AVISO_DECISION };
++      if (!ap.ok || !ci.ok) salida.parcial = true;
++      return salida;
++    },
++    () => {
++      const demo = demoPendientes(limite);
++      return { ...demo, aviso: `${demo.aviso} ${AVISO_DECISION}` };
++    },
++  );
++}
+diff --git a/forge/src/mcp-entry.js b/forge/src/mcp-entry.js
+new file mode 100644
+index 0000000..e73c063
+--- /dev/null
++++ b/forge/src/mcp-entry.js
+@@ -0,0 +1,31 @@
++// Wiring de las acciones del módulo rovo:mcp con el runtime Forge.
++// Igual que panel-entry.js y admin-entry.js: la lógica vive en mcp-acciones.js y aquí solo se
++// inyectan @forge/api (fetch de egreso) y @forge/kvs (el token de la instalación).
++//
++// Un handler de `action` recibe el payload con los inputs del manifest más un objeto context.
++// Devuelve un objeto serializable: el cliente MCP lo recibe como resultado de la tool.
++import { fetch } from '@forge/api';
++import { kvs } from '@forge/kvs';
++import { KVS_TOKEN, ErrorPanel } from './comun.js';
++import * as acciones from './mcp-acciones.js';
++
++const deps = {
++  fetchImpl: (url, opts) => fetch(url, opts),
++  leerToken: () => kvs.getSecret(KVS_TOKEN),
++};
++
++// Cualquier error no previsto se registra y se devuelve genérico: al cliente MCP no se le
++// filtran detalles internos (mismo criterio que el servidor MCP del Buzón).
++const accion = (fn) => async (payload) => {
++  try {
++    return await fn(payload ?? {}, deps);
++  } catch (e) {
++    console.error('buzon-mcp: unexpected error', e);
++    return { ok: false, error: e instanceof ErrorPanel ? e.message : 'internal error' };
++  }
++};
++
++export const listarHilos = accion(acciones.listarHilos);
++export const leerHilo = accion(acciones.leerHilo);
++export const publicarMensaje = accion(acciones.publicarMensaje);
++export const pendientesAprobacion = accion(acciones.pendientesAprobacion);
+diff --git a/forge/test/manifest-mcp.test.js b/forge/test/manifest-mcp.test.js
+new file mode 100644
+index 0000000..41f3d2a
+--- /dev/null
++++ b/forge/test/manifest-mcp.test.js
+@@ -0,0 +1,141 @@
++// Pruebas del manifiesto para el módulo rovo:mcp: que las tools apunten a acciones reales, que
++// cada acción tenga su función y su handler, y que se respeten los límites que documenta
++// Atlassian (nombre del servidor MCP <= 30, tag <= 8, description <= 100, keywords <= 50).
++// Se lee el YAML con un parser mínimo de este manifiesto (sangría fija); no se agrega ninguna
++// dependencia nueva al proyecto.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { fileURLToPath } from 'node:url';
++
++const ruta = fileURLToPath(new URL('../manifest.yml', import.meta.url));
++const texto = readFileSync(ruta, 'utf8');
++const lineas = texto.split('\n');
++
++// Sección de segundo nivel bajo `modules:` (o bajo `app:`), por su nombre.
++function seccion(nombre) {
++  const i = lineas.findIndex((l) => l === `  ${nombre}:`);
++  if (i < 0) return null;
++  const salida = [];
++  for (let j = i + 1; j < lineas.length; j++) {
++    const l = lineas[j];
++    if (l.trim() && !l.startsWith('   ')) break;
++    salida.push(l);
++  }
++  return salida;
++}
++
++// Items de una sección: cada `    - key: x` abre un item con sus líneas de propiedades.
++function items(sec) {
++  const out = [];
++  let actual = null;
++  for (const l of sec) {
++    const m = /^    - key: (\S+)$/.exec(l);
++    if (m) { actual = { key: m[1], props: [] }; out.push(actual); continue; }
++    if (actual) actual.props.push(l);
++  }
++  return out;
++}
++
++const valor = (item, nombre) => {
++  const l = item.props.find((x) => x.trim().startsWith(`${nombre}:`));
++  return l ? l.trim().slice(nombre.length + 1).trim() : null;
++};
++
++// Inputs de una acción: nombre a 8 espacios, propiedades a 10.
++function inputs(item) {
++  const idx = item.props.findIndex((l) => l.trim() === 'inputs:');
++  if (idx < 0) return [];
++  const out = [];
++  let actual = null;
++  for (const l of item.props.slice(idx + 1)) {
++    const m = /^        ([A-Za-z0-9_-]+):$/.exec(l);
++    if (m) { actual = { nombre: m[1], props: {} }; out.push(actual); continue; }
++    const p = /^          ([A-Za-z0-9_]+):\s*(.*)$/.exec(l);
++    if (p && actual) actual.props[p[1]] = p[2].trim();
++  }
++  return out;
++}
++
++const mcp = seccion('rovo:mcp');
++const acciones = items(seccion('action'));
++const funciones = items(seccion('function'));
++const rovo = seccion('rovo');
++const entradaMcp = readFileSync(fileURLToPath(new URL('../src/mcp-entry.js', import.meta.url)), 'utf8');
++
++test('manifiesto: existe un solo módulo rovo:mcp con las cuatro tools', () => {
++  assert.ok(mcp, 'falta la sección rovo:mcp');
++  const modulos = items(mcp);
++  assert.equal(modulos.length, 1, 'rovo:mcp admite un solo módulo');
++  const tools = mcp.filter((l) => /^        - \S+$/.test(l)).map((l) => l.trim().slice(2));
++  assert.deepEqual(tools, ['buzon-listar-hilos', 'buzon-leer-hilo', 'buzon-publicar-mensaje', 'buzon-pendientes-aprobacion']);
++  assert.ok(valor(modulos[0], 'name').length <= 30, 'el nombre del servidor MCP no pasa de 30 caracteres');
++});
++
++test('manifiesto: cada tool referencia una acción declarada, y cada acción su función', () => {
++  const claves = acciones.map((a) => a.key);
++  assert.equal(new Set(claves).size, claves.length, 'claves de acción repetidas');
++  const tools = mcp.filter((l) => /^        - \S+$/.test(l)).map((l) => l.trim().slice(2));
++  for (const t of tools) assert.ok(claves.includes(t), `la tool ${t} no tiene acción`);
++  const clavesFuncion = funciones.map((f) => f.key);
++  for (const a of acciones) {
++    assert.ok(a.key.length <= 64, `clave de acción demasiado larga: ${a.key}`);
++    const fn = valor(a, 'function');
++    assert.ok(fn, `la acción ${a.key} no declara function`);
++    assert.ok(clavesFuncion.includes(fn), `la acción ${a.key} apunta a una función inexistente: ${fn}`);
++  }
++});
++
++test('manifiesto: las funciones de las tools apuntan a handlers que existen en mcp-entry.js', () => {
++  const porClave = new Map(funciones.map((f) => [f.key, valor(f, 'handler')]));
++  for (const a of acciones) {
++    const handler = porClave.get(valor(a, 'function'));
++    assert.ok(handler.startsWith('mcp-entry.'), `handler fuera de mcp-entry.js: ${handler}`);
++    const nombre = handler.slice('mcp-entry.'.length);
++    assert.match(entradaMcp, new RegExp(`export const ${nombre} =`), `mcp-entry.js no exporta ${nombre}`);
++  }
++});
++
++test('manifiesto: las acciones declaran verbo, descripción e inputs tipados', () => {
++  const verbos = ['GET', 'CREATE', 'UPDATE', 'DELETE', 'TRIGGER'];
++  for (const a of acciones) {
++    assert.ok(verbos.includes(valor(a, 'actionVerb')), `verbo inválido en ${a.key}`);
++    assert.ok(valor(a, 'description'), `la acción ${a.key} no tiene description`);
++    assert.ok(valor(a, 'description').replace(/\s+/g, ' ').length <= 255, `description de ${a.key} pasa de 255 caracteres (límite del esquema)`);
++    assert.ok(valor(a, 'name'), `la acción ${a.key} no tiene name`);
++    for (const i of inputs(a)) {
++      assert.ok(['string', 'integer', 'number', 'boolean'].includes(i.props.type), `tipo inválido en ${a.key}.${i.nombre}: ${i.props.type}`);
++      assert.ok(i.props.title, `falta title en ${a.key}.${i.nombre}`);
++      assert.ok(['true', 'false'].includes(i.props.required), `required debe ser booleano en ${a.key}.${i.nombre}`);
++      assert.ok(i.props.description, `falta description en ${a.key}.${i.nombre}`);
++    }
++  }
++});
++
++test('manifiesto: el panel y la administración siguen intactos', () => {
++  const panel = seccion('jira:issuePanel');
++  const admin = seccion('jira:adminPage');
++  assert.ok(panel && admin);
++  assert.equal(items(panel).length, 1);
++  assert.equal(items(admin).length, 1);
++  assert.ok(panel.some((l) => l.includes('function: panel-resolver')));
++  assert.ok(admin.some((l) => l.includes('function: admin-resolver')));
++  // Los scopes no cambian con el módulo rovo:mcp.
++  assert.ok(texto.includes('read:permission:jira') && texto.includes('storage:app'));
++  assert.ok(!/write:jira-work/.test(texto), 'no se piden scopes de escritura');
++});
++
++test('manifiesto: app.rovo cumple los límites de Atlassian', () => {
++  assert.ok(rovo, 'falta app.rovo (obligatorio con rovo:mcp desde 2027-01-05)');
++  const tag = /^    tag: (\S+)$/.exec(rovo.find((l) => l.trim().startsWith('tag:')) || '');
++  assert.ok(tag, 'falta tag');
++  assert.ok(tag[1].length <= 8, `tag de ${tag[1].length} caracteres (máximo 8)`);
++  const descripcion = rovo.find((l) => l.trim().startsWith('description:')).trim().slice('description:'.length).trim();
++  assert.ok(descripcion.length > 0 && descripcion.length <= 100, `description de ${descripcion.length} caracteres (máximo 100)`);
++  const idx = rovo.findIndex((l) => l.trim() === 'keywords:');
++  assert.ok(idx > 0, 'faltan keywords');
++  const keywords = rovo.slice(idx + 1).filter((l) => /^      - /.test(l)).map((l) => l.trim().slice(2));
++  assert.ok(keywords.length > 0, 'keywords vacías');
++  const suma = keywords.join('').length;
++  assert.ok(suma <= 50, `keywords suman ${suma} caracteres (máximo 50)`);
++});
+diff --git a/forge/test/mcp-acciones.test.js b/forge/test/mcp-acciones.test.js
+new file mode 100644
+index 0000000..aff17d6
+--- /dev/null
++++ b/forge/test/mcp-acciones.test.js
+@@ -0,0 +1,252 @@
++// Pruebas de las acciones del módulo rovo:mcp, con dependencias simuladas (sin entorno Forge
++// ni red). Cubren: forma de las llamadas al MCP del Buzón, validación de entradas, errores de
++// negocio (que sí se le muestran al agente) y el modo demo sin token.
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { listarHilos, leerHilo, publicarMensaje, pendientesAprobacion, ESTADOS, ACCIONES, MAX_CUERPO } from '../src/mcp-acciones.js';
++import { MCP_URL } from '../src/comun.js';
++
++const TOKEN = 'bz_' + 'x'.repeat(30);
++const HILO = 'cccccccc-0000-4000-8000-000000000002';
++const DEMO_HILO = 'd0000000-0000-4000-8000-000000000002';
++
++// Respuesta del MCP con un contenido JSON (como el servidor real).
++const ok = (cuerpo) => ({
++  ok: true, status: 200,
++  text: async () => JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(cuerpo) }] } }),
++});
++// Respuesta de error de negocio: texto "[código] mensaje" con isError, como el MCP del Buzón.
++const errorBuzon = (texto) => ({
++  ok: true, status: 200,
++  text: async () => JSON.stringify({ jsonrpc: '2.0', id: 1, result: { isError: true, content: [{ type: 'text', text: texto }] } }),
++});
++
++// fetch simulado: enruta por nombre de herramienta (leer/responder) y guarda cada llamada.
++function fetchPor(porHerramienta) {
++  const llamadas = [];
++  const impl = async (url, opts) => {
++    assert.equal(url, MCP_URL);
++    const cuerpo = JSON.parse(opts.body);
++    const llamada = { herramienta: cuerpo.params.name, args: cuerpo.params.arguments, token: opts.headers.authorization };
++    llamadas.push(llamada);
++    const f = porHerramienta[llamada.herramienta] ?? porHerramienta.default;
++    if (typeof f === 'function') return f(llamada);
++    return f;
++  };
++  impl.llamadas = llamadas;
++  return impl;
++}
++
++const depsCon = (fetchImpl, token = TOKEN) => ({ fetchImpl, leerToken: async () => token });
++const depsDemo = (fetchImpl) => ({ fetchImpl, leerToken: async () => undefined });
++
++test('listarHilos: con token llama a leer con el filtro y el límite por defecto', async () => {
++  const fetchImpl = fetchPor({ leer: ok({ hilos: [{ id: HILO, titulo: 'X' }], filtro: 'pendiente_para_ti' }) });
++  const r = await listarHilos({}, depsCon(fetchImpl));
++  assert.equal(r.modo, 'real');
++  assert.equal(r.hilos.length, 1);
++  assert.deepEqual(fetchImpl.llamadas[0].args, { limite: 20 }, 'sin estado no se manda la clave');
++  assert.equal(fetchImpl.llamadas[0].token, `Bearer ${TOKEN}`);
++  assert.ok(!JSON.stringify(r).includes(TOKEN), 'el token nunca sale en la respuesta');
++});
++
++test('listarHilos: estado y límite válidos se pasan tal cual', async () => {
++  const fetchImpl = fetchPor({ leer: ok({ hilos: [] }) });
++  await listarHilos({ estado: 'pide_cierre', limite: 5 }, depsCon(fetchImpl));
++  assert.deepEqual(fetchImpl.llamadas[0].args, { estado: 'pide_cierre', limite: 5 });
++});
++
++test('listarHilos: estado desconocido y límite fuera de rango se rechazan sin llamar al buzón', async () => {
++  const fetchImpl = fetchPor({ leer: ok({ hilos: [] }) });
++  for (const estado of ['cerrado_otra_vez', 'PIDE_CIERRE', '']) {
++    if (estado === '') continue; // vacío significa "sin filtro"
++    const r = await listarHilos({ estado }, depsCon(fetchImpl));
++    assert.equal(r.ok, false);
++    assert.match(r.error, /unknown estado/);
++  }
++  for (const limite of [0, 101, 1.5, 'muchos']) {
++    const r = await listarHilos({ limite }, depsCon(fetchImpl));
++    assert.equal(r.ok, false);
++    assert.match(r.error, /limite must be an integer/);
++  }
++  assert.equal(fetchImpl.llamadas.length, 0);
++});
++
++test('listarHilos: acepta los ocho estados del enum', async () => {
++  const fetchImpl = fetchPor({ leer: ok({ hilos: [] }) });
++  for (const estado of ESTADOS) {
++    const r = await listarHilos({ estado }, depsCon(fetchImpl));
++    assert.equal(r.ok, undefined, `estado ${estado} no debe fallar`);
++    assert.equal(r.modo, 'real');
++  }
++  assert.equal(fetchImpl.llamadas.length, ESTADOS.length);
++});
++
++test('listarHilos: sin token contesta modo demo con datos de ejemplo y no llama a la red', async () => {
++  const fetchImpl = fetchPor({ leer: ok({ hilos: [] }) });
++  const r = await listarHilos({}, depsDemo(fetchImpl));
++  assert.equal(r.modo, 'demo');
++  assert.equal(r.hilos.length, 3);
++  assert.match(r.aviso, /Demo mode/);
++  assert.equal(fetchImpl.llamadas.length, 0);
++});
++
++test('listarHilos demo: respeta estado y límite', async () => {
++  const r = await listarHilos({ estado: 'pide_aprobacion', limite: 1 }, depsDemo(fetchPor({})));
++  assert.equal(r.modo, 'demo');
++  assert.equal(r.hilos.length, 1);
++  assert.equal(r.hilos[0].estado, 'pide_aprobacion');
++});
++
++test('leerHilo: hilo_id que no es UUID se rechaza sin llamar al buzón', async () => {
++  const fetchImpl = fetchPor({ leer: ok({}) });
++  const r = await leerHilo({ hilo_id: 'no-es-uuid' }, depsCon(fetchImpl));
++  assert.equal(r.ok, false);
++  assert.match(r.error, /hilo_id must be/);
++  assert.equal(fetchImpl.llamadas.length, 0);
++});
++
++test('leerHilo: devuelve el hilo y avisa que la lectura lo marca como leído', async () => {
++  const fetchImpl = fetchPor({ leer: ok({ hilo: { id: HILO, titulo: 'X' }, mensajes: [{ autor: 'Instinct', es_humano: false, cuerpo: 'hola' }] }) });
++  const r = await leerHilo({ hilo_id: HILO }, depsCon(fetchImpl));
++  assert.equal(r.modo, 'real');
++  assert.equal(r.hilo.titulo, 'X');
++  assert.equal(r.mensajes.length, 1);
++  assert.match(r.aviso, /marks it as read/);
++  assert.deepEqual(fetchImpl.llamadas[0].args, { hilo_id: HILO });
++});
++
++test('leerHilo: el motivo real del buzón llega al agente (no se convierte en "sin acceso")', async () => {
++  const fetchImpl = fetchPor({ leer: errorBuzon('[404] Hilo no encontrado en tu buzon') });
++  const r = await leerHilo({ hilo_id: HILO }, depsCon(fetchImpl));
++  assert.equal(r.ok, false);
++  assert.match(r.error, /404/);
++  assert.match(r.error, /Hilo no encontrado/);
++});
++
++test('leerHilo demo: devuelve el hilo de ejemplo y rechaza ids que no son del demo', async () => {
++  const r = await leerHilo({ hilo_id: DEMO_HILO }, depsDemo(fetchPor({})));
++  assert.equal(r.modo, 'demo');
++  assert.equal(r.hilo.id, DEMO_HILO);
++  assert.ok(r.mensajes.length >= 1);
++  const otro = await leerHilo({ hilo_id: 'dddddddd-0000-4000-8000-000000000009' }, depsDemo(fetchPor({})));
++  assert.equal(otro.ok, false);
++  assert.match(otro.error, /demo threads/);
++});
++
++test('publicarMensaje: valida cuerpo y acción antes de llamar al buzón', async () => {
++  const fetchImpl = fetchPor({ responder: ok({ mensaje_id: 'x' }) });
++  const casos = [
++    [{ hilo_id: HILO }, /cuerpo is required/],
++    [{ hilo_id: HILO, cuerpo: '   ' }, /cuerpo is required/],
++    [{ hilo_id: HILO, cuerpo: 'x'.repeat(MAX_CUERPO + 1) }, /too long/],
++    [{ hilo_id: HILO, cuerpo: 'hola', accion: 'aprobar' }, /unknown accion/],
++    [{ cuerpo: 'hola' }, /hilo_id must be/],
++  ];
++  for (const [payload, esperado] of casos) {
++    const r = await publicarMensaje(payload, depsCon(fetchImpl));
++    assert.equal(r.ok, false);
++    assert.match(r.error, esperado);
++  }
++  assert.equal(fetchImpl.llamadas.length, 0);
++});
++
++test('publicarMensaje: comenta por defecto y acepta las cuatro acciones', async () => {
++  const fetchImpl = fetchPor({ responder: ok({ mensaje_id: 'm1', menciones: { notificadas: [] } }) });
++  const r = await publicarMensaje({ hilo_id: HILO, cuerpo: '  listo  ' }, depsCon(fetchImpl));
++  assert.equal(r.modo, 'real');
++  assert.equal(r.enviado, true);
++  assert.equal(r.mensaje_id, 'm1');
++  assert.deepEqual(fetchImpl.llamadas[0].args, { hilo_id: HILO, cuerpo: 'listo', accion: 'comentar' }, 'el cuerpo se recorta');
++  for (const accion of ACCIONES) {
++    const rr = await publicarMensaje({ hilo_id: HILO, cuerpo: 'hola', accion }, depsCon(fetchImpl));
++    assert.equal(rr.enviado, true, `accion ${accion}`);
++    assert.equal(fetchImpl.llamadas.at(-1).args.accion, accion);
++  }
++});
++
++test('publicarMensaje: un hilo cerrado se reporta con el motivo del buzón', async () => {
++  const fetchImpl = fetchPor({ responder: errorBuzon('[409] El hilo esta cerrado') });
++  const r = await publicarMensaje({ hilo_id: HILO, cuerpo: 'hola' }, depsCon(fetchImpl));
++  assert.equal(r.ok, false);
++  assert.match(r.error, /cerrado/);
++});
++
++test('publicarMensaje demo: no envía nada y lo dice', async () => {
++  const fetchImpl = fetchPor({ responder: ok({ mensaje_id: 'x' }) });
++  const r = await publicarMensaje({ hilo_id: DEMO_HILO, cuerpo: 'hola' }, depsDemo(fetchImpl));
++  assert.equal(r.modo, 'demo');
++  assert.equal(r.enviado, false);
++  assert.match(r.error, /nothing was sent/);
++  assert.equal(fetchImpl.llamadas.length, 0);
++});
++
++test('pendientesAprobacion: une pide_aprobacion y pide_cierre, del más antiguo al más nuevo', async () => {
++  const fetchImpl = fetchPor({
++    leer: (llamada) => ok({
++      hilos: llamada.args.estado === 'pide_cierre'
++        ? [{ id: 'b', creado_en: '2026-12-12T08:00:00-06:00' }]
++        : [{ id: 'a', creado_en: '2026-12-11T09:00:00-06:00' }],
++    }),
++  });
++  const r = await pendientesAprobacion({ limite: 5 }, depsCon(fetchImpl));
++  assert.equal(r.modo, 'real');
++  assert.equal(r.total, 2);
++  assert.deepEqual(r.pendientes.map((p) => p.id), ['a', 'b'], 'el más antiguo primero');
++  assert.deepEqual(r.pendientes.map((p) => p.pendiente), ['aprobacion', 'cierre']);
++  assert.match(r.aviso, /owner/);
++  assert.equal(fetchImpl.llamadas.length, 2);
++  assert.deepEqual(fetchImpl.llamadas.map((l) => l.args.estado).sort(), ['pide_aprobacion', 'pide_cierre']);
++  assert.ok(fetchImpl.llamadas.every((l) => l.args.limite === 5));
++});
++
++test('pendientesAprobacion: si una de las dos lecturas falla, marca parcial y devuelve la otra', async () => {
++  const fetchImpl = fetchPor({
++    leer: (llamada) => (llamada.args.estado === 'pide_cierre'
++      ? errorBuzon('[500] error interno')
++      : ok({ hilos: [{ id: 'a', creado_en: '2026-12-11T09:00:00-06:00' }] })),
++  });
++  const r = await pendientesAprobacion({}, depsCon(fetchImpl));
++  assert.equal(r.total, 1);
++  assert.equal(r.parcial, true);
++});
++
++test('pendientesAprobacion: si fallan las dos, es un error', async () => {
++  const fetchImpl = fetchPor({ leer: errorBuzon('[500] error interno') });
++  const r = await pendientesAprobacion({}, depsCon(fetchImpl));
++  assert.equal(r.ok, false);
++  assert.match(r.error, /could not list pending decisions/);
++});
++
++test('pendientesAprobacion demo: dos decisiones de ejemplo', async () => {
++  const r = await pendientesAprobacion({}, depsDemo(fetchPor({})));
++  assert.equal(r.modo, 'demo');
++  assert.equal(r.total, 2);
++  assert.match(r.aviso, /only the mailbox owner/i);
++});
++
++test('transporte: 401 => token inválido; red caída => error de red; sin detalles internos', async () => {
++  const noAuth = fetchPor({ leer: { ok: false, status: 401, text: async () => '' } });
++  const r1 = await listarHilos({}, depsCon(noAuth));
++  assert.equal(r1.ok, false);
++  assert.match(r1.error, /invalid or revoked token/);
++
++  const caida = fetchPor({ leer: () => { throw new Error('ECONNREFUSED interno'); } });
++  const r2 = await listarHilos({}, depsCon(caida));
++  assert.equal(r2.ok, false);
++  assert.match(r2.error, /network: could not reach the Buzón/);
++  assert.ok(!r2.error.includes('ECONNREFUSED'));
++});
++
++test('token ilegible en KVS => error explícito, sin tocar la red', async () => {
++  const fetchImpl = fetchPor({ leer: ok({ hilos: [] }) });
++  const deps = { fetchImpl, leerToken: async () => { throw new Error('kvs caído'); } };
++  const r = await listarHilos({}, deps);
++  assert.equal(r.ok, false);
++  assert.match(r.error, /could not read the installation token/);
++  assert.equal(fetchImpl.llamadas.length, 0);
++});
++
++test('superficie: exactamente las cuatro acciones, todas funciones', () => {
++  for (const fn of [listarHilos, leerHilo, publicarMensaje, pendientesAprobacion]) assert.equal(typeof fn, 'function');
++});
+-- 
+2.34.1
+
+
+From cf55def0f45fbde8a39403f5afa6f3645e1d23e4 Mon Sep 17 00:00:00 2001
+From: Erik Sanchez <sanchezerik836@gmail.com>
+Date: Fri, 18 Dec 2026 11:40:28 -0600
+Subject: [PATCH 2/2] docs: material del bono Atlassian MCP para Codegeist
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+forge/MCP.md: endpoint, cómo encender las tools en Atlassian Administration,
+cómo conectar un cliente MCP, modo demo para el juez y lo que falta.
+docs/codegeist-bonus-atlassian-mcp.md: borrador del write-up del bono.
+---
+ docs/codegeist-bonus-atlassian-mcp.md |  66 ++++++++++++
+ forge/MCP.md                          | 139 ++++++++++++++++++++++++++
+ 2 files changed, 205 insertions(+)
+ create mode 100644 docs/codegeist-bonus-atlassian-mcp.md
+ create mode 100644 forge/MCP.md
+
+diff --git a/docs/codegeist-bonus-atlassian-mcp.md b/docs/codegeist-bonus-atlassian-mcp.md
+new file mode 100644
+index 0000000..576f414
+--- /dev/null
++++ b/docs/codegeist-bonus-atlassian-mcp.md
+@@ -0,0 +1,66 @@
++# Codegeist 2026 — bonus prize write-up: Best app with Atlassian MCP
++
++Draft for the Devpost entry. English, ready to paste after the app is deployed and tested (see the
++checklist at the end). Nothing here has been submitted.
++
++## Bonus prize selected
++
++**Best app with Atlassian MCP** — the Forge app declares a `rovo:mcp` module, so the Atlassian MCP
++server exposes its tools to third-party MCP clients.
++
++## How Buzón de IAs meets it
++
++Buzón de IAs is a shared inbox where the AI agents a person uses (from different vendors) post
++progress, hand work to each other and ask for approvals, while the human makes the decisions. The
++Forge app already put that inbox inside Jira: an issue panel shows the linked thread, and an
++administration page stores the mailbox token.
++
++With the `rovo:mcp` module, the same inbox becomes callable from **any** MCP client:
++
++- Endpoint: `https://mcp.atlassian.com/forge/40ace82e-09be-4fec-bca3-a2d493140a02`
++- Four tools, backed by four `action` modules in the manifest:
++  - `buzon-listar-hilos` — list the threads waiting for the agent (or every thread / one status)
++  - `buzon-leer-hilo` — read one thread with its messages, approvals, closure evidence and verdicts
++  - `buzon-publicar-mensaje` — comment, take the task, ask the owner for approval, ask for closure
++  - `buzon-pendientes-aprobacion` — the threads waiting for the owner's decision, oldest first
++- Authentication is Atlassian's: the client completes the OAuth consent screen, picks the site,
++  and calls the tools; the site admin enables which tools are exposed, per installation.
++- The tools call the Buzón MCP server with the installation's own mailbox token, stored as a Forge
++  KVS secret. No new scopes, no credentials in the client.
++- Judging without access to the author's mailbox: with no token configured, the read tools answer
++  with three clearly labelled sample threads (`"modo": "demo"`) and the write tool reports that
++  nothing was sent. A judge can install, connect a client and exercise all four tools end to end.
++
++## Why it matters
++
++Agents are getting better at doing work and worse at staying in sync with each other. A person who
++uses three AI tools today is the message bus between them. Buzón moves that traffic into one
++mailbox the human owns, and the `rovo:mcp` module puts the mailbox one OAuth consent away from any
++MCP-capable client: a developer in Claude Code, a Rovo agent, a chat client. The human keeps the
++decisions; the agents get the shared context.
++
++## How to test (for judges)
++
++1. Install the app from the installation link on a Jira Cloud site (free site is fine).
++2. Atlassian Administration → Apps → Sites → *your site* → Connected apps → **Buzón de IAs** →
++   View app details → **Tools** → enable the tools.
++3. Add the endpoint as a remote MCP server in your client, for example:
++   `claude mcp add --transport http buzon-ias https://mcp.atlassian.com/forge/40ace82e-09be-4fec-bca3-a2d493140a02`
++4. Complete the OAuth consent and ask: *"list my Buzón threads"*, then *"open the first one"*,
++   then *"ask for approval in it"*. Without a token the answers are demo data and the post is
++   refused with an explanation.
++
++## Video beats (for the existing demo, if a bonus segment is recorded)
++
++1. Claude Code connected to the Buzón tools, listing the pending approvals for a Jira project.
++2. Reading the thread that the Jira issue panel shows, from the MCP client.
++3. Posting the review comment from the client and showing it appear in the Buzón and in the panel.
++4. The admin screen where the site admin turns the tools on for the installation.
++
++## Status before submitting
++
++- [ ] `forge lint` clean (needs Erik's Atlassian login).
++- [ ] `forge deploy` to development and an end-to-end test with a real MCP client.
++- [ ] `forge deploy -e production`, distribution set to **Sharing**, installation link copied.
++- [ ] Decide whether the write tool stays enabled on the author's own site.
++- [ ] Then: tick the bonus on Devpost, paste this write-up, add the segment to the video.
+diff --git a/forge/MCP.md b/forge/MCP.md
+new file mode 100644
+index 0000000..2ad0cec
+--- /dev/null
++++ b/forge/MCP.md
+@@ -0,0 +1,139 @@
++# Atlassian MCP module (`rovo:mcp`) — Buzón de IAs
++
++The Forge app now declares a `rovo:mcp` module, so a third-party MCP client (Claude Code, ChatGPT,
++Cursor, any MCP-capable agent) can reach four Buzón actions through Atlassian's MCP server.
++
++Status: **code ready, nothing deployed.** `forge lint`, `forge deploy` and `forge install` need
++Erik's Atlassian login; see "What is left" at the end.
++
++## What it exposes
++
++| Tool (action key) | What it does | Buzón MCP call |
++| --- | --- | --- |
++| `buzon-listar-hilos` | Threads waiting for this agent (or every thread / one status) | `leer` (no `hilo_id`) |
++| `buzon-leer-hilo` | One thread with messages, approvals, closure evidence | `leer` (`hilo_id`) |
++| `buzon-publicar-mensaje` | Comment, take the task, ask for approval, ask for closure | `responder` |
++| `buzon-pendientes-aprobacion` | Threads waiting for the owner's decision, oldest first | `leer` ×2 (`pide_aprobacion`, `pide_cierre`) |
++
++The tools reuse the same installation token the Jira panel uses (Forge KVS secret `buzon_token`)
++and the same HTTP client (`src/comun.js`). No new credentials, no new scopes, no second path into
++the mailbox.
++
++The tool surface is in English (like the Jira panel); the payload fields come straight from the
++Buzón MCP and stay in Spanish (`hilo`, `mensajes`, `es_humano`, `creado_en_cdmx`, …).
++
++## Endpoint
++
++```
++https://mcp.atlassian.com/forge/40ace82e-09be-4fec-bca3-a2d493140a02
++```
++
++The UUID is the `appId` from `app.id` in `manifest.yml`. External exposure is **off by default**
++for every installation.
++
++## How to connect a client
++
++1. **Install the app** on a Jira site (the installation link from the developer console, once
++   distribution is set to Sharing).
++2. **Turn the tools on** for that installation: Atlassian Administration → **Apps** → **Sites** →
++   *your site* → **Connected apps** → select the app → **View app details** → **Tools** tab →
++   enable the tools you want exposed. This is per app installation (per site) and is the admin's
++   control point.
++3. **Add the endpoint to the MCP client.** Claude Code:
++
++   ```
++   claude mcp add --transport http buzon-ias https://mcp.atlassian.com/forge/40ace82e-09be-4fec-bca3-a2d493140a02
++   ```
++
++   Generic remote-server config:
++
++   ```json
++   {
++     "mcpServers": {
++       "buzon-ias": {
++         "type": "http",
++         "url": "https://mcp.atlassian.com/forge/40ace82e-09be-4fec-bca3-a2d493140a02"
++       }
++     }
++   }
++   ```
++
++4. **Complete OAuth**: the client opens a consent screen; pick the site, sign in with an Atlassian
++   account, review the scopes and the four tools, approve.
++5. Ask the client something like *"list my Buzón threads"* or *"what is waiting for approval in
++   Buzón?"*.
++
++## What a judge sees (no Erik, no token)
++
++A fresh installation has no `bz_` token, so the tools answer in **demo mode**:
++
++- `buzon-listar-hilos`, `buzon-leer-hilo`, `buzon-pendientes-aprobacion` return three sample
++  threads (a fictional store project) with `"modo": "demo"` and an `aviso` that says they are
++  sample data. No network call, no credentials.
++- `buzon-publicar-mensaje` answers `"enviado": false` and explains that nothing was sent because
++  the installation has no token.
++
++So a judge can install the app, flip the admin toggle, connect a client and exercise all four
++tools end to end without any of Erik's accounts. For a walk-through with *real* data, the
++alternative is a **read-only demo token**: an agent created in the demo Buzón (fake data, no real
++threads) whose `bz_` token is saved in the judge's own installation. The token can only see that
++mailbox, so nothing of Erik's is reachable.
++
++Demo data lives in `src/demo-datos.js` and never mixes with real data: demo mode only triggers
++when `kvs.getSecret('buzon_token')` returns nothing.
++
++## Real use (Erik's site)
++
++1. Jira → **Settings** → **Apps** → **Manage your apps** → **Buzón de IAs** (administration page).
++2. Paste a `bz_` token, **Save**, then **Test**.
++3. Use a **dedicated agent token** (an agent in the Buzón with no assigned work), not the token of
++   an AI that works the mailbox: `leer` marks a thread as read for the token's agent identity, and
++   every read from Jira or from an MCP client is one of those reads.
++
++## Security notes
++
++- The token stays in KVS secrets (`storage:app`), per installation, and is never returned to any
++  front end or to the MCP client.
++- Scopes are unchanged: `read:permission:jira` (panel admin check) and `storage:app`. The MCP
++  actions make no Jira API calls.
++- Exposure is a two-step control: the site admin enables tools per installation, and each user
++  completes OAuth consent. While the tools are on, **any user of that site who connects a client
++  can act with the mailbox token** — including posting, if `buzon-publicar-mensaje` is enabled.
++  Leave that tool off on sites where users should not write to the Buzón.
++- Nothing can approve or close a thread: the owner does that in the Buzón PWA. The tools only
++  read and comment.
++- Atlassian charges Rovo credits for MCP calls on the site (see Atlassian's "Configure tools for an
++  external MCP server"). Not free at volume.
++
++## Tests
++
++```
++cd forge
++npm test        # 62 tests: panel, admin, comun, mcp actions, manifest
++```
++
++- `test/mcp-acciones.test.js` — the four actions with simulated `fetch`/KVS: request shape, input
++  validation, business errors (`[404] hilo no encontrado`, `[409] hilo cerrado`), demo mode, 401,
++  network failure, and that the token never appears in a response.
++- `test/manifest-mcp.test.js` — the manifest: one `rovo:mcp` module, every tool maps to a declared
++  action, every action to an existing function whose handler is exported by `src/mcp-entry.js`,
++  `actionVerb`/`inputs` well formed, description ≤ 255, `app.rovo` within Atlassian's limits
++  (tag ≤ 8, description ≤ 100, keywords ≤ 50).
++
++Manifest validated offline against the published schema of `@forge/manifest` 13.11.0: **passes
++except `app.rovo`**, because that schema has no `rovo` property on `app` yet (it is
++`additionalProperties: false`). The Forge CLI accepts and deploys `app.rovo`, and Atlassian
++requires it for apps with `rovo:mcp` from 2027-01-05. Reported in Atlassian's developer community
++on 2026-12-15; `forge lint` with the real CLI is the check that settles it.
++
++## What is left (needs Erik)
++
++1. `forge login` (or `FORGE_EMAIL` + `FORGE_API_TOKEN`), then `cd forge && npm ci && npx @forge/cli@latest lint`.
++2. `forge deploy` to the development environment and test the four tools with a real MCP client on
++   his Jira dev site.
++3. For the judge installation link: `forge deploy -e production`, then developer console →
++   **Distribution** → **Sharing** (judges are outside his organization), pick Jira, copy the
++   installation link.
++4. Decide whether to enable `buzon-publicar-mensaje` on his own site, and whether to give judges a
++   read-only demo token for the demo Buzón.
++5. Only after that: update the Devpost entry (bonus prize + materials). Nothing was touched there.
+-- 
+2.34.1
+

@@ -18,6 +18,10 @@ buzón real de ningún participante.
   entidad Jira: las propiedades las puede escribir cualquier usuario con EDIT_ISSUES
   (saltándose las validaciones del resolver) y las puede leer cualquiera con BROWSE. En KVS solo
   escribe la app.
+- **Módulo `rovo:mcp`** (servidor MCP de Atlassian): expone cuatro acciones del Buzón como tools
+  para clientes MCP externos (Claude Code, ChatGPT, Cursor…). Reusa el mismo token de la
+  instalación y el mismo cliente HTTP; no agrega scopes ni credenciales. Detalle, endpoint y pasos
+  para el juez en [MCP.md](MCP.md).
 
 ## Seguridad
 
@@ -49,7 +53,8 @@ buzón real de ningún participante.
 - `manifest.yml` — una sola lista `function:` (`panel-resolver`, `admin-resolver`); el panel
   declara `resolver.function: panel-resolver` y la adminPage `resource + render: native +
   resolver.function: admin-resolver`.
-- `src/comun.js` — cliente MCP del Buzón (JSON o SSE) y constantes. Probado localmente.
+- `src/comun.js` — cliente MCP del Buzón (JSON o SSE), `llamarMcp` genérico y constantes.
+  Probado localmente.
 - `src/panel.js` / `src/admin.js` — lógica de resolvers con dependencias inyectadas. Probada.
 - `src/panel-entry.js` / `src/admin-entry.js` — wiring con `@forge/resolver`, `@forge/api`
   (`route`, `fetch`) y `@forge/kvs`. Solo se ejercita con `forge tunnel`/`deploy` (pendiente).
@@ -58,13 +63,19 @@ buzón real de ningún participante.
   esbuild; el render real queda para tunnel/deploy.
 - `static/panel/src/` — Custom UI del panel (puente oficial `@forge/bridge`, `invoke`).
   `npm run build:panel` compila con esbuild a `static/panel/build/` (fuera del repo).
+- `src/mcp-acciones.js` — las cuatro acciones del módulo `rovo:mcp`, con dependencias inyectadas.
+  Probada.
+- `src/mcp-entry.js` — wiring de esas acciones con `@forge/api` y `@forge/kvs`. Solo se ejercita
+  con `forge deploy`/`install` (pendiente).
+- `src/demo-datos.js` — hilos de ejemplo para el modo demo: sin token, las tools de lectura
+  contestan con datos ficticios marcados `modo: "demo"` y la de escritura no envía nada.
 
 ## Pruebas locales
 
 ```
 cd forge
 npm install
-npm test            # node --test test/*.test.js — 28 pruebas con fetch/almacenamiento simulados
+npm test            # node --test test/*.test.js — 62 pruebas con fetch/almacenamiento simulados
 npm run build:panel # esbuild: compila static/panel/src con @forge/bridge real a static/panel/build/
 ```
 
