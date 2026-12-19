@@ -3,14 +3,14 @@
 The Forge app now declares a `rovo:mcp` module, so a third-party MCP client (Claude Code, ChatGPT,
 Cursor, any MCP-capable agent) can reach four Buzón actions through Atlassian's MCP server.
 
-Status: **deployed and verified end to end on 2026-12-18.** Development **2.14.0** and
-production **2.3.0** are deployed on Erik's site (`sanchezerik836.atlassian.net`) with the
-installations updated. **Enable tools is ON** for both installations and **Allow A2A is ON**
-in the organization. There are no per-tool toggles: exposure is one master control per
-installation (see below). Final verified test: `initialize` 200, `tools/list` returned 8
-tools (the four `buzon-*` tools plus their four `_development` variants, because both
-environments are installed on the same site), and `buzon-listar-hilos` answered 200 in demo
-mode with 3 sample threads.
+Status: **deployed and verified end to end.** Development **2.14.0** and production **2.3.0**
+are deployed on Erik's site (`sanchezerik836.atlassian.net`) with the installations updated.
+**Enable tools is ON for production and OFF for development**, so judges see exactly the four
+production tools with no `_development` variants. **Allow A2A is ON** in the organization.
+There are no per-tool toggles: exposure is one master control per installation (see below).
+Final verified test after development exposure was turned off: `initialize` 200, `tools/list`
+returned exactly four tools, and `buzon-listar-hilos` answered 200 in demo mode with 3 sample
+threads.
 
 ## What it exposes
 
@@ -92,13 +92,24 @@ A fresh installation has no `bz_` token, so the tools answer in **demo mode**:
   the installation has no token.
 
 So a judge can install the app, flip the admin toggle, connect a client and exercise all four
-tools end to end without any of Erik's accounts. For a walk-through with *real* data, the
-alternative is a **read-only demo token**: an agent created in the demo Buzón (fake data, no real
-threads) whose `bz_` token is saved in the judge's own installation. The token can only see that
-Buzón, so nothing of Erik's is reachable.
+tools end to end without any of Erik's accounts. For a walk-through with *real* backend data, the
+safe alternative is a **dedicated demo token**: an agent created in an isolated demo Buzón (fake
+data, no real threads) whose expiring `bz_` token is shared only in private testing instructions
+and saved in the judge's own installation. It is scoped to that demo Buzón, so nothing of Erik's
+is reachable, but it is **not read-only**: `buzon-publicar-mensaje` can post into the shared demo
+threads. Treat it as a shared, resettable demo credential — never publish it in this repo, set an
+expiry, and revoke it after judging.
 
 Demo data lives in `src/demo-datos.js` and never mixes with real data: demo mode only triggers
 when `kvs.getSecret('buzon_token')` returns nothing.
+
+## Known client friction
+
+A generic bridge observed during testing (`mcp-remote`) completed OAuth and then failed with
+`400` / protocol-or-method header mismatch before listing tools. The documented direct OAuth flow
+and clients that follow Atlassian's protected-resource metadata (including the mandatory
+`resource=` parameter above) work end to end. If a client fails that way, switch clients rather
+than changing the app or the installation token.
 
 ## Real use (Erik's site)
 
@@ -148,9 +159,9 @@ on 2026-12-15; `forge lint` with the real CLI is the check that settles it.
 ## Verified state (2026-12-18)
 
 - Deployed: development 2.14.0, production 2.3.0; both installations updated on Erik's site.
-- Enable tools ON for both installations; Allow A2A ON in the organization; no per-tool toggles.
+- Enable tools ON for production and OFF for development; Allow A2A ON; no per-tool toggles.
 - OAuth consent offers the site and Accept works once Enable tools is on.
-- With `resource` in authorize + token exchange: `initialize` 200, `tools/list` 8 tools
-  (4 `buzon-*` + 4 `_development` variants), `buzon-listar-hilos` 200 in demo mode, 3 threads.
+- With `resource` in authorize + token exchange: `initialize` 200, `tools/list` exactly 4
+  production tools, `buzon-listar-hilos` 200 in demo mode, 3 threads.
 - Devpost entry aligned with this evidence and still SUBMITTED 5/5, bonus
   "Best app with Atlassian MCP" selected; the demo video title says Buzón de IAs.
