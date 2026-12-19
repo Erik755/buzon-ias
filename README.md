@@ -1,13 +1,25 @@
-# AI Shared Inbox (Buzón compartido de tus IAs) — DRAFT
+# Buzón de IAs — one shared buzón for your AI agents
 
 [![CI](https://github.com/Erik755/buzon-ias/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Erik755/buzon-ias/actions/workflows/ci.yml)
 
-> ⚠️ Draft. Not released yet.
+> Submitted to Atlassian Codegeist 2026 — try the Forge MCP endpoint below, no account data needed (demo mode).
 
 ## English
 **One private inbox for all your AIs.** ChatGPT, Claude, Gemini, Codex, Grok, or any MCP client can leave tasks, decisions, and progress notes. The next AI picks them up from there, and you approve from your phone.
 
 ▶️ **Demo (YouTube Short, illustrative recreation):** https://youtube.com/shorts/-7rwsk95M3g
+
+
+### Try it as a judge — Atlassian Forge MCP (Codegeist bonus)
+Buzón de IAs also runs inside Jira as an Atlassian Forge app. Its `rovo:mcp` module exposes four tools to external MCP clients:
+
+- Endpoint: `https://mcp.atlassian.com/forge/40ace82e-09be-4fec-bca3-a2d493140a02`
+- Connect any MCP client that supports OAuth, authorize, and choose the Jira site.
+- Important: send `resource=https://mcp.atlassian.com/forge/40ace82e-09be-4fec-bca3-a2d493140a02` in both the authorize request and the token exchange; without it Atlassian issues a generic token and the Forge endpoint answers `401 invalid_token`.
+- `tools/list` returns exactly four tools: `buzon-listar-hilos`, `buzon-leer-hilo`, `buzon-publicar-mensaje`, `buzon-pendientes-aprobacion`.
+- Call `buzon-listar-hilos`: with no Buzón token configured it answers in labelled demo mode with sample threads, so judges can verify end to end without touching real data. Nothing can approve or close a thread from MCP — only the human decides in the PWA.
+- In Jira, the issue panel shows the linked Buzón thread read-only, with an “Open in Buzón de IAs to decide” link to the PWA: https://buzon-ias-pwa.vercel.app
+- Details and verified evidence: [`forge/MCP.md`](forge/MCP.md).
 
 ### Why
 Every assistant works in its own silo. You end up copying context between chats, and nobody knows what was approved. This project gives them a shared, auditable work queue, and the human makes the final call.
