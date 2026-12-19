@@ -1,4 +1,5 @@
-// Cliente MCP del Buzón y constantes compartidas entre el panel y la administración.
+// Cliente MCP del Buzón y constantes compartidas entre el panel, la administración y las
+// acciones del módulo rovo:mcp (el servidor MCP de Atlassian que ve un cliente externo).
 // Seguridad:
 // - El token bz_ vive en KVS secrets (kvs.setSecret), por instalación; nunca sale al front.
 // - Antes de mostrar nada se llama `leer` con ese token: si el hilo no pertenece al buzón del
@@ -27,8 +28,11 @@ export class ErrorPanel extends Error {
 export const SIN_ACCESO = 'no_access';
 const MSG_SIN_ACCESO = 'no access to this thread with this token';
 
-// Llama tools/call `leer` del MCP con el token de la instalación.
-export async function leerEnBuzon(fetchImpl, token, args) {
+// Llama a UNA herramienta del MCP del Buzón (crear/leer/responder) y devuelve
+// { ok, datos, mensaje } en vez de lanzar cuando el buzón contesta un error de negocio
+// (hilo cerrado, sin acceso, argumento inválido): las acciones del módulo rovo:mcp necesitan
+// ese motivo para devolvérselo al agente. Los fallos de transporte sí lanzan ErrorPanel.
+export async function llamarMcp(fetchImpl, token, nombre, args = {}) {
   let resp;
   try {
     resp = await fetchImpl(MCP_URL, {
@@ -39,7 +43,7 @@ export async function leerEnBuzon(fetchImpl, token, args) {
         'accept': 'application/json, text/event-stream',
         'MCP-Protocol-Version': '2025-03-26',
       },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'leer', arguments: args } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: nombre, arguments: args } }),
     });
   } catch (e) {
     throw new ErrorPanel('network: could not reach the Buzón');
@@ -60,13 +64,27 @@ export async function leerEnBuzon(fetchImpl, token, args) {
       throw new ErrorPanel('buzon: unreadable response');
     }
   }
-  if (data.error) throw new ErrorPanel(MSG_SIN_ACCESO, SIN_ACCESO);
+  if (data.error) return { ok: false, mensaje: data.error.message || 'rpc error' };
+  const bloque = data.result?.content?.[0];
+  const texto = bloque?.text;
+  if (typeof texto !== 'string') return { ok: false, mensaje: 'unreadable response' };
   let contenido;
   try {
-    contenido = JSON.parse(data.result.content[0].text);
+    contenido = JSON.parse(texto);
   } catch {
-    throw new ErrorPanel(MSG_SIN_ACCESO, SIN_ACCESO);
+    // El MCP del Buzón manda los errores de negocio como texto "[código] mensaje" con
+    // isError: true; ese texto es el motivo que sí queremos mostrar.
+    return { ok: false, mensaje: data.result?.isError ? texto : 'unreadable response' };
   }
-  if (contenido.error) throw new ErrorPanel(MSG_SIN_ACCESO, SIN_ACCESO);
-  return contenido;
+  if (contenido && contenido.error) return { ok: false, mensaje: String(contenido.error), datos: contenido };
+  return { ok: true, datos: contenido };
+}
+
+// Llama tools/call `leer` del MCP con el token de la instalación.
+// Para el panel y la administración cualquier respuesta que no sea un hilo legible es
+// "sin acceso" (así lo espera su UI); el detalle vive en llamarMcp.
+export async function leerEnBuzon(fetchImpl, token, args) {
+  const r = await llamarMcp(fetchImpl, token, 'leer', args);
+  if (!r.ok) throw new ErrorPanel(MSG_SIN_ACCESO, SIN_ACCESO);
+  return r.datos;
 }

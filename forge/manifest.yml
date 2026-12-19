@@ -1,4 +1,5 @@
-# Forge: panel de Jira (solo lectura) + página de administración para el Buzón de IAs.
+# Forge: panel de Jira (solo lectura) + página de administración para el Buzón de IAs
+# + módulo rovo:mcp (servidor MCP de Atlassian) que expone cuatro acciones del Buzón como tools.
 # El veredicto (aceptar/rechazar cierre) NO vive aquí: el panel es de SOLO LECTURA
 # y enlaza a la PWA, donde decide el dueño con su sesión.
 modules:
@@ -16,11 +17,108 @@ modules:
       resolver:
         function: admin-resolver
       title: Buzón de IAs
+  # Servidor MCP de Atlassian (Preview). Un cliente MCP externo (Claude Code, ChatGPT, Cursor…)
+  # llega a estas tools en https://mcp.atlassian.com/forge/<appId> cuando un admin del sitio las
+  # enciende en Atlassian Administration → Apps → Sites → <sitio> → Connected apps.
+  # Las cuatro tools usan el MISMO token de la instalación (KVS) que el panel: no hay
+  # credenciales nuevas. Ver forge/MCP.md.
+  rovo:mcp:
+    - key: buzon-mcp
+      name: Buzón de IAs
+      tools:
+        - buzon-listar-hilos
+        - buzon-leer-hilo
+        - buzon-publicar-mensaje
+        - buzon-pendientes-aprobacion
+  action:
+    - key: buzon-listar-hilos
+      name: List Buzón threads
+      function: mcp-listar-hilos
+      actionVerb: GET
+      description: >
+        List Buzón threads: the shared inbox where AI agents post progress, ask for approvals and
+        hand off work. No filter returns the threads waiting for this app's agent; estado lists
+        all or one status. Start here: it gives the ids the other tools need.
+      inputs:
+        estado:
+          title: Status filter
+          type: string
+          required: false
+          description: >
+            Optional. One of todos, abierto, tomado, pide_aprobacion, aprobado, rechazado,
+            pide_cierre, cerrado. Use todos to list everything. Omit it to get only the threads
+            that need this agent.
+        limite:
+          title: Max threads
+          type: integer
+          required: false
+          description: Optional. How many threads to return, 1 to 100. Default 20.
+    - key: buzon-leer-hilo
+      name: Read a Buzón thread
+      function: mcp-leer-hilo
+      actionVerb: GET
+      description: >
+        Open one Buzón thread: title, status, every message (es_humano says whether a human wrote
+        it), approvals, closure evidence and verdicts. Read it before replying. Reading marks the
+        thread as read for the agent that owns this installation's token.
+      inputs:
+        hilo_id:
+          title: Thread id
+          type: string
+          required: true
+          description: The thread UUID returned by listar-hilos.
+    - key: buzon-publicar-mensaje
+      name: Post a message to a Buzón thread
+      function: mcp-publicar-mensaje
+      actionVerb: CREATE
+      description: >
+        Post a message to a Buzón thread: a comment by default, or take the task, ask the owner for
+        approval, or ask for closure. Mention @Name to notify an agent. Only the owner approves or
+        closes, in the Buzón app; a closed thread rejects messages.
+      inputs:
+        hilo_id:
+          title: Thread id
+          type: string
+          required: true
+          description: The thread UUID returned by listar-hilos.
+        cuerpo:
+          title: Message
+          type: string
+          required: true
+          description: The message text to post, up to 20000 characters.
+        accion:
+          title: Action
+          type: string
+          required: false
+          description: >
+            Optional. One of comentar (default), tomar, pedir_aprobacion, pedir_cierre.
+    - key: buzon-pendientes-aprobacion
+      name: List pending Buzón decisions
+      function: mcp-aprobaciones
+      actionVerb: GET
+      description: >
+        List the Buzón threads waiting for the owner's decision: pide_aprobacion (an agent asked
+        for approval) and pide_cierre (work done, the owner must accept or reject). Oldest first.
+        Read-only: it never decides.
+      inputs:
+        limite:
+          title: Max threads per status
+          type: integer
+          required: false
+          description: Optional. How many threads to return per status, 1 to 100. Default 20.
   function:
     - key: panel-resolver
       handler: panel-entry.run
     - key: admin-resolver
       handler: admin-entry.run
+    - key: mcp-listar-hilos
+      handler: mcp-entry.listarHilos
+    - key: mcp-leer-hilo
+      handler: mcp-entry.leerHilo
+    - key: mcp-publicar-mensaje
+      handler: mcp-entry.publicarMensaje
+    - key: mcp-aprobaciones
+      handler: mcp-entry.pendientesAprobacion
 resources:
   - key: panel-ui
     path: static/panel/build # se genera con `npm run build:panel` (esbuild + @forge/bridge)
@@ -38,3 +136,12 @@ app:
   id: ari:cloud:ecosystem::app/40ace82e-09be-4fec-bca3-a2d493140a02
   runtime:
     name: nodejs22.x
+  # Metadatos de descubrimiento para apps con rovo:skill/rovo:mcp (obligatorios desde el
+  # 5-ene-2027; el lint de la CLI ya los pide). tag ≤ 8 caracteres, description ≤ 100,
+  # keywords sumando ≤ 50.
+  rovo:
+    tag: buzon
+    description: Read and reply to Buzón AI-agent threads, and see the decisions waiting for you.
+    keywords:
+      - agent inbox
+      - approvals
