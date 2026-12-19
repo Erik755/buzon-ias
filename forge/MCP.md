@@ -93,12 +93,15 @@ A fresh installation has no `bz_` token, so the tools answer in **demo mode**:
 
 So a judge can install the app, flip the admin toggle, connect a client and exercise all four
 tools end to end without any of Erik's accounts. For a walk-through with *real* backend data, the
-safe alternative is a **dedicated demo token**: an agent created in an isolated demo Buzón (fake
-data, no real threads) whose expiring `bz_` token is shared only in private testing instructions
-and saved in the judge's own installation. It is scoped to that demo Buzón, so nothing of Erik's
-is reachable, but it is **not read-only**: `buzon-publicar-mensaje` can post into the shared demo
-threads. Treat it as a shared, resettable demo credential — never publish it in this repo, set an
-expiry, and revoke it after judging.
+judge token described in the private Devpost testing instructions is a **dedicated demo token**
+with scope `{leer}` (read-only) for an isolated demo Buzón with synthetic data, shared only in
+those private instructions and saved in the judge's own installation. With that scope,
+`buzon-listar-hilos`, `buzon-leer-hilo` and `buzon-pendientes-aprobacion` exercise the real
+backend filtered to that demo Buzón, while `buzon-publicar-mensaje` must be rejected for lack of
+the `responder` scope. A default agent token with scopes `{crear, leer, responder}` could publish,
+but only inside its own Buzón. The existing judge token's value and real scope were not verified
+without using it; treat it as a private, expiring demo credential — never publish it in this repo,
+and revoke it after judging.
 
 Demo data lives in `src/demo-datos.js` and never mixes with real data: demo mode only triggers
 when `kvs.getSecret('buzon_token')` returns nothing.
