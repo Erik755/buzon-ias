@@ -14,7 +14,7 @@
 
 export const AVISO_DEMO =
   'Demo mode: this installation has no Buzón token, so these threads are sample data, not real ones. ' +
-  'A site admin can save a bz_ token in Settings → Apps → Buzón de IAs (administration page) to use a real mailbox.';
+  'A site admin can save a bz_ token in Settings → Apps → Buzón de IAs (administration page) to use a real Buzón.';
 
 const HILOS = [
   {

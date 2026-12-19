@@ -222,7 +222,7 @@ test('pendientesAprobacion demo: dos decisiones de ejemplo', async () => {
   const r = await pendientesAprobacion({}, depsDemo(fetchPor({})));
   assert.equal(r.modo, 'demo');
   assert.equal(r.total, 2);
-  assert.match(r.aviso, /only the mailbox owner/i);
+  assert.match(r.aviso, /only the Buzón owner/i);
 });
 
 test('transporte: 401 => token inválido; red caída => error de red; sin detalles internos', async () => {

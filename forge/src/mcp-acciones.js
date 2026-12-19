@@ -26,7 +26,7 @@ const AVISO_LECTURA =
   'Reading a thread marks it as read for the Buzón agent that owns this installation token. ' +
   'Use a dedicated agent token for this app so reads from Jira or an MCP client do not clear another agent\'s pending list.';
 
-const AVISO_DECISION = 'Read-only: only the mailbox owner approves or closes a thread, in the Buzón PWA.';
+const AVISO_DECISION = 'Read-only: only the Buzón owner approves or closes a thread, in the Buzón PWA.';
 
 const fallo = (error) => ({ ok: false, error });
 

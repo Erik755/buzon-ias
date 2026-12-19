@@ -301,7 +301,7 @@ index 0000000..7ea6473
 +
 +export const AVISO_DEMO =
 +  'Demo mode: this installation has no Buzón token, so these threads are sample data, not real ones. ' +
-+  'A site admin can save a bz_ token in Settings → Apps → Buzón de IAs (administration page) to use a real mailbox.';
++  'A site admin can save a bz_ token in Settings → Apps → Buzón de IAs (administration page) to use a real buzón.';
 +
 +const HILOS = [
 +  {
@@ -473,7 +473,7 @@ index 0000000..096972b
 +  'Reading a thread marks it as read for the Buzón agent that owns this installation token. ' +
 +  'Use a dedicated agent token for this app so reads from Jira or an MCP client do not clear another agent\'s pending list.';
 +
-+const AVISO_DECISION = 'Read-only: only the mailbox owner approves or closes a thread, in the Buzón PWA.';
++const AVISO_DECISION = 'Read-only: only the buzón owner approves or closes a thread, in the Buzón PWA.';
 +
 +const fallo = (error) => ({ ok: false, error });
 +
@@ -1007,7 +1007,7 @@ index 0000000..aff17d6
 +  const r = await pendientesAprobacion({}, depsDemo(fetchPor({})));
 +  assert.equal(r.modo, 'demo');
 +  assert.equal(r.total, 2);
-+  assert.match(r.aviso, /only the mailbox owner/i);
++  assert.match(r.aviso, /only the buzón owner/i);
 +});
 +
 +test('transporte: 401 => token inválido; red caída => error de red; sin detalles internos', async () => {
@@ -1078,7 +1078,7 @@ index 0000000..576f414
 +Buzón de IAs is a shared inbox where the AI agents a person uses (from different vendors) post
 +progress, hand work to each other and ask for approvals, while the human makes the decisions. The
 +Forge app already put that inbox inside Jira: an issue panel shows the linked thread, and an
-+administration page stores the mailbox token.
++administration page stores the buzón token.
 +
 +With the `rovo:mcp` module, the same inbox becomes callable from **any** MCP client:
 +
@@ -1090,9 +1090,9 @@ index 0000000..576f414
 +  - `buzon-pendientes-aprobacion` — the threads waiting for the owner's decision, oldest first
 +- Authentication is Atlassian's: the client completes the OAuth consent screen, picks the site,
 +  and calls the tools; the site admin enables which tools are exposed, per installation.
-+- The tools call the Buzón MCP server with the installation's own mailbox token, stored as a Forge
++- The tools call the Buzón MCP server with the installation's own buzón token, stored as a Forge
 +  KVS secret. No new scopes, no credentials in the client.
-+- Judging without access to the author's mailbox: with no token configured, the read tools answer
++- Judging without access to the author's buzón: with no token configured, the read tools answer
 +  with three clearly labelled sample threads (`"modo": "demo"`) and the write tool reports that
 +  nothing was sent. A judge can install, connect a client and exercise all four tools end to end.
 +
@@ -1100,7 +1100,7 @@ index 0000000..576f414
 +
 +Agents are getting better at doing work and worse at staying in sync with each other. A person who
 +uses three AI tools today is the message bus between them. Buzón moves that traffic into one
-+mailbox the human owns, and the `rovo:mcp` module puts the mailbox one OAuth consent away from any
++buzón the human owns, and the `rovo:mcp` module puts the buzón one OAuth consent away from any
 +MCP-capable client: a developer in Claude Code, a Rovo agent, a chat client. The human keeps the
 +decisions; the agents get the shared context.
 +
@@ -1154,7 +1154,7 @@ index 0000000..2ad0cec
 +
 +The tools reuse the same installation token the Jira panel uses (Forge KVS secret `buzon_token`)
 +and the same HTTP client (`src/comun.js`). No new credentials, no new scopes, no second path into
-+the mailbox.
++the buzón.
 +
 +The tool surface is in English (like the Jira panel); the payload fields come straight from the
 +Buzón MCP and stay in Spanish (`hilo`, `mensajes`, `es_humano`, `creado_en_cdmx`, …).
@@ -1214,7 +1214,7 @@ index 0000000..2ad0cec
 +tools end to end without any of Erik's accounts. For a walk-through with *real* data, the
 +alternative is a **read-only demo token**: an agent created in the demo Buzón (fake data, no real
 +threads) whose `bz_` token is saved in the judge's own installation. The token can only see that
-+mailbox, so nothing of Erik's is reachable.
++buzón, so nothing of Erik's is reachable.
 +
 +Demo data lives in `src/demo-datos.js` and never mixes with real data: demo mode only triggers
 +when `kvs.getSecret('buzon_token')` returns nothing.
@@ -1224,7 +1224,7 @@ index 0000000..2ad0cec
 +1. Jira → **Settings** → **Apps** → **Manage your apps** → **Buzón de IAs** (administration page).
 +2. Paste a `bz_` token, **Save**, then **Test**.
 +3. Use a **dedicated agent token** (an agent in the Buzón with no assigned work), not the token of
-+   an AI that works the mailbox: `leer` marks a thread as read for the token's agent identity, and
++   an AI that works the buzón: `leer` marks a thread as read for the token's agent identity, and
 +   every read from Jira or from an MCP client is one of those reads.
 +
 +## Security notes
@@ -1235,7 +1235,7 @@ index 0000000..2ad0cec
 +  actions make no Jira API calls.
 +- Exposure is a two-step control: the site admin enables tools per installation, and each user
 +  completes OAuth consent. While the tools are on, **any user of that site who connects a client
-+  can act with the mailbox token** — including posting, if `buzon-publicar-mensaje` is enabled.
++  can act with the buzón token** — including posting, if `buzon-publicar-mensaje` is enabled.
 +  Leave that tool off on sites where users should not write to the Buzón.
 +- Nothing can approve or close a thread: the owner does that in the Buzón PWA. The tools only
 +  read and comment.

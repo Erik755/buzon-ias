@@ -8,7 +8,7 @@ export const SUGERENCIAS = ['claude-code', 'cursor', 'gemini-cli', 'codex', 'gro
 
 export const ALIAS = {
   instinct: ['instinct', 'celular', 'telefono', 'phone', 'mobile', 'forge'],
-  'nl-codex': ['codex natural', 'lenguaje natural codex', 'connect to my mailbox codex', 'conectate a mi buzon codex'],
+  'nl-codex': ['codex natural', 'lenguaje natural codex', 'connect to my buzon codex', 'conectate a mi buzon codex'],
   'nl-grok': ['grok natural', 'lenguaje natural grok', 'grok cli natural', 'conectate a mi buzon grok'],
   'claude-code': ['claude', 'claude code', 'claude cli', 'anthropic', 'claude terminal'],
   'claude-desktop': ['claude desktop', 'claude app', 'claude escritorio', 'desktop'],
