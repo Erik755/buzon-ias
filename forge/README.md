@@ -1,10 +1,13 @@
-# Fase 2 — Panel de Jira (Forge) para el Buzón de IAs
+# Panel de Jira (Forge) + Atlassian MCP para el Buzón de IAs
 
-Andamiaje local de la app Forge. **Sin `forge register`/`login`/`deploy` todavía**: eso lo lleva
-Grok con la cuenta Atlassian de Erik cuando se autorice.
+App Forge desplegada y verificada para Codegeist 2026: panel de Jira de solo lectura, página de
+administración y módulo `rovo:mcp` con cuatro tools (`buzon-listar-hilos`, `buzon-leer-hilo`,
+`buzon-publicar-mensaje`, `buzon-pendientes-aprobacion`). Producción expone las tools;
+desarrollo está apagado para que el juez vea exactamente las cuatro de producción. Sin token de
+Buzón configurado, las tools de lectura responden en modo demo claramente marcado y la de
+escritura no envía nada. Detalle y pasos para el juez en [MCP.md](MCP.md).
 
-Nota para la demo del concurso: se configura un buzón de demo con datos de ejemplo, nunca el
-buzón real de ningún participante.
+Video público de Codegeist (2:33): https://www.youtube.com/watch?v=fDznsEGV5QM
 
 ## Qué hace
 
@@ -50,9 +53,9 @@ buzón real de ningún participante.
 
 ## Estructura
 
-- `manifest.yml` — una sola lista `function:` (`panel-resolver`, `admin-resolver`); el panel
-  declara `resolver.function: panel-resolver` y la adminPage `resource + render: native +
-  resolver.function: admin-resolver`.
+- `manifest.yml` — módulos `jira:issuePanel`, `jira:adminPage`, `rovo:mcp` (cuatro tools),
+  cuatro módulos `action` y seis funciones (`panel-resolver`, `admin-resolver` y las cuatro
+  acciones MCP).
 - `src/comun.js` — cliente MCP del Buzón (JSON o SSE), `llamarMcp` genérico y constantes.
   Probado localmente.
 - `src/panel.js` / `src/admin.js` — lógica de resolvers con dependencias inyectadas. Probada.
@@ -65,8 +68,8 @@ buzón real de ningún participante.
   `npm run build:panel` compila con esbuild a `static/panel/build/` (fuera del repo).
 - `src/mcp-acciones.js` — las cuatro acciones del módulo `rovo:mcp`, con dependencias inyectadas.
   Probada.
-- `src/mcp-entry.js` — wiring de esas acciones con `@forge/api` y `@forge/kvs`. Solo se ejercita
-  con `forge deploy`/`install` (pendiente).
+- `src/mcp-entry.js` — wiring de esas acciones con `@forge/api` y `@forge/kvs`, ejercitado en
+  el despliegue verificado de producción.
 - `src/demo-datos.js` — hilos de ejemplo para el modo demo: sin token, las tools de lectura
   contestan con datos ficticios marcados `modo: "demo"` y la de escritura no envía nada.
 
@@ -102,13 +105,13 @@ entorno Forge; las capturas locales se hicieron compilando el MISMO código fuen
 inventado.
 
 Los módulos `src/panel-entry.js`, `src/admin-entry.js` y `src/admin-page.jsx` son el wiring con
-`@forge/*` y solo se ejercitan con `forge tunnel`/`forge deploy` (pendiente). La lógica probada
-vive en `src/comun.js`, `src/panel.js` y `src/admin.js`, con todas las dependencias inyectadas.
+`@forge/*`, ejercitado en el despliegue real. La lógica probada vive en `src/comun.js`,
+`src/panel.js`, `src/admin.js` y `src/mcp-acciones.js`, con dependencias inyectadas.
 
 Versiones reales instaladas al escribir esto: `@forge/api` 8.5.0, `@forge/bridge` 7.3.0,
 `@forge/kvs` 2.1.2, `@forge/react` 12.5.0, `@forge/resolver` 2.0.2, `react` 19.3.1,
-`esbuild` 0.28.2. Pendiente cuando haya cuenta: `forge lint` y `forge register` (el `app.id` del
-manifest es un marcador).
+`esbuild` 0.28.2. El `app.id` del manifest es el de la app desplegada
+(`40ace82e-09be-4fec-bca3-a2d493140a02`).
 
 ## Auditoría de dependencias (npm audit --omit=dev, 11-nov-2026)
 
